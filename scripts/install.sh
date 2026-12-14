@@ -3,7 +3,7 @@
 # Created on June 5, 2020
 #
 # Refactored for absolute structural stability and clean database compilation
-# Updated for Ubuntu 26.04 compatibility and verified PHP Front End deployment
+# Updated for Zabbix 8.0 LTS and Ubuntu 26.04 LTS compatibility
 #
 # @author: sgoldsmith
 #
@@ -14,7 +14,7 @@ dbzabbix="zabbixZaq!2wsx"
 monzabbix="monzabbixZaq!2wsx"
 
 # Zabbix Server URL
-zabbixurl="https://cdn.zabbix.com/zabbix/sources/stable/7.4/zabbix-7.4.9.tar.gz"
+zabbixurl="https://cdn.zabbix.com/zabbix/sources/stable/8.0/zabbix-8.0.0.tar.gz"
 zabbixarchive=$(basename "$zabbixurl")
 srcdir="/usr/local/src"
 phptz="America/New_York"
@@ -66,7 +66,7 @@ if [ "$db_populated" != "1" ]; then
 SET GLOBAL log_bin_trust_function_creators = 1;
 ALTER USER 'root'@'localhost' IDENTIFIED BY '${dbroot}';
 DROP DATABASE IF EXISTS zabbix;
-CREATE DATABASE zabbix CHARACTER SET UTF8 COLLATE UTF8_BIN;
+CREATE DATABASE zabbix CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
 CREATE USER IF NOT EXISTS 'zabbix'@'localhost' IDENTIFIED BY '${dbzabbix}';
 GRANT ALL PRIVILEGES ON zabbix.* TO 'zabbix'@'localhost';
 CREATE USER IF NOT EXISTS 'zbx_monitor'@'localhost' IDENTIFIED BY '${monzabbix}';
@@ -103,25 +103,28 @@ if [ "$db_populated" != "1" ]; then
 	$MYSQL_CMD -e "SET GLOBAL log_bin_trust_function_creators = 0; SET GLOBAL innodb_strict_mode = ON;" >> "$logfile" 2>&1
 
 	log "Installing Webserver, PHP, and Framework libraries..."
-	# Ubuntu 26.04 clean package set (using default-libmysqlclient-dev for MariaDB build headers)
-	apt-get -y install fping apache2 php libapache2-mod-php php-cli php-mysql php-mbstring php-gd php-xml php-bcmath php-ldap plocate build-essential default-libmysqlclient-dev libssl-dev libsnmp-dev libevent-dev pkg-config golang-go libopenipmi-dev libcurl4-openssl-dev libxml2-dev libssh2-1-dev libpcre2-dev php-curl libgnutls28-dev >> "$logfile" 2>&1
+	# Ubuntu 26.04 clean package set (added libc-ares-dev for Zabbix 8.0 async DNS)
+	apt-get -y install fping apache2 php libapache2-mod-php php-cli php-mysql php-mbstring php-gd php-xml php-bcmath php-ldap build-essential default-libmysqlclient-dev libssl-dev libsnmp-dev libevent-dev pkg-config golang-go libopenipmi-dev libcurl4-openssl-dev libxml2-dev libssh2-1-dev libpcre2-dev php-curl libgnutls28-dev libc-ares-dev zlib1g-dev >> "$logfile" 2>&1
 	
-	# Locate php.ini dynamically and adjust configurations safely
-	phpini=$(locate php.ini 2>/dev/null | grep "apache2" | head -n 1)
-	if [ -z "$phpini" ] || [ ! -f "$phpini" ]; then
-		phpini="/etc/php/$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')/apache2/php.ini"
-	fi
+	# Locate php.ini directly via active PHP version
+	phpini="/etc/php/$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')/apache2/php.ini"
 
-	log "Updating PHP settings in $phpini"
-	
-	# Strip any hidden carriage returns first to avoid sed match failures
-	sed -i 's/\r//g' "$phpini" >> "$logfile" 2>&1
-	
-	# Handle standard active keys or commented keys explicitly
-	sed -i 's/^[;[:space:]]*max_execution_time[[:space:]]*=.*/max_execution_time = 300/' "$phpini" >> "$logfile" 2>&1
-	sed -i 's/^[;[:space:]]*max_input_time[[:space:]]*=.*/max_input_time = 300/' "$phpini" >> "$logfile" 2>&1
-	sed -i 's/^[;[:space:]]*post_max_size[[:space:]]*=.*/post_max_size = 16M/' "$phpini" >> "$logfile" 2>&1
-	sed -i 's/^[;[:space:]]*memory_limit[[:space:]]*=.*/memory_limit = 256M/' "$phpini" >> "$logfile" 2>&1
+	if [ -f "$phpini" ]; then
+		log "Updating PHP settings in $phpini"
+		
+		# Strip any hidden carriage returns first to avoid sed match failures
+		sed -i 's/
+//g' "$phpini" >> "$logfile" 2>&1
+		
+		# Handle standard active keys or commented keys explicitly
+		sed -i 's/^[;[:space:]]*max_execution_time[[:space:]]*=.*/max_execution_time = 300/' "$phpini" >> "$logfile" 2>&1
+		sed -i 's/^[;[:space:]]*max_input_time[[:space:]]*=.*/max_input_time = 300/' "$phpini" >> "$logfile" 2>&1
+		sed -i 's/^[;[:space:]]*post_max_size[[:space:]]*=.*/post_max_size = 16M/' "$phpini" >> "$logfile" 2>&1
+		sed -i 's/^[;[:space:]]*memory_limit[[:space:]]*=.*/memory_limit = 256M/' "$phpini" >> "$logfile" 2>&1
+		sed -i "s|^[;[:space:]]*date.timezone[[:space:]]*=.*|date.timezone = ${phptz}|" "$phpini" >> "$logfile" 2>&1
+	else
+		log "Warning: php.ini not found at $phpini"
+	fi
 	
 	systemctl restart apache2 >> "$logfile" 2>&1
 
@@ -141,7 +144,9 @@ else
 fi	
 
 cd "${srcdir}/${filename}" >> "$logfile" 2>&1
-sed -i 's/strconv.Atoi(strings.TrimSpace(line\[:len(line)-2\]))/strconv.ParseInt(strings.TrimSpace(line[:len(line)-2]),10,64)/' src/go/plugins/proc/procfs_linux.go >> "$logfile" 2>&1
+if [ -f src/go/plugins/proc/procfs_linux.go ]; then
+	sed -i 's/strconv.Atoi(strings.TrimSpace(line\[:len(line)-2\]))/strconv.ParseInt(strings.TrimSpace(line[:len(line)-2]),10,64)/' src/go/plugins/proc/procfs_linux.go >> "$logfile" 2>&1
+fi
 
 # Apply db.c patch safely checking paths dynamically
 if [ -f src/libs/zbxdbhigh/db.c ]; then
@@ -151,16 +156,18 @@ elif [ -f src/libs/zbxdb/db.c ]; then
 fi
 
 log "Running Zabbix configure and build..."
-./configure --enable-server --enable-agent --enable-agent2 --enable-ipv6 --with-mysql --with-openssl --with-net-snmp --with-openipmi --with-libcurl --with-libxml2 --with-ssh2 --with-ldap --enable-java --prefix=/usr/local >> "$logfile" 2>&1
+./configure --enable-server --enable-agent --enable-agent2 --enable-ipv6 --with-mysql --with-openssl --with-net-snmp --with-openipmi --with-libcurl --with-libxml2 --with-ssh2 --with-ldap --with-ares --enable-java --prefix=/usr/local >> "$logfile" 2>&1
 make install >> "$logfile" 2>&1
 
 # Post-build Zabbix daemon configurations
-chmod ug+s /usr/bin/fping >> "$logfile" 2>&1
-chmod ug+s /usr/bin/fping6 >> "$logfile" 2>&1
+[ -e /usr/bin/fping ] && chmod ug+s /usr/bin/fping >> "$logfile" 2>&1
+[ -e /usr/bin/fping6 ] && chmod ug+s /usr/bin/fping6 >> "$logfile" 2>&1
 if [ -f "$zabbixconf" ]; then
 	sed -i "s/# DBPassword=/DBPassword=$dbzabbix/g" "$zabbixconf" >> "$logfile" 2>&1
 	sed -i "s|# FpingLocation=/usr/sbin/fping|FpingLocation=/usr/bin/fping|g" "$zabbixconf" >> "$logfile" 2>&1
-	sed -i "s|# Fping6Location=/usr/sbin/fping6|Fping6Location=/usr/bin/fping6|g" "$zabbixconf" >> "$logfile" 2>&1
+	if [ -e /usr/bin/fping6 ]; then
+		sed -i "s|# Fping6Location=/usr/sbin/fping6|Fping6Location=/usr/bin/fping6|g" "$zabbixconf" >> "$logfile" 2>&1
+	fi
 	sed -i "s/# StartPingers=1/StartPingers=10/g" "$zabbixconf" >> "$logfile" 2>&1
 fi
 
