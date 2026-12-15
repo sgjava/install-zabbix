@@ -33,6 +33,9 @@ in log.
 * `sudo service zabbix-server start`
 * Check /tmp/zabbix_server.log
 
+**Upgrading to 8.0.x** Before upgrading from 7.4.x
+* `sudo apt install -y libc-ares-dev`
+
 More [configuration](https://techexpert.tips/category/zabbix) options!
 
 ## Download project
